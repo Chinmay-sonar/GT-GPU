@@ -61,6 +61,41 @@ export function driveForces({ speed, throttle, brake, drift, hold, boost, topSpe
   return { eng, brk };
 }
 
+// Contact-shadow (blob) air state. The CHANGELOG promised a ground-locked blob that fades when the car is airborne
+// or flipped, but two things defeated it: render() re-cast the ground under the chassis every frame (so the blob
+// slid along under a flying car, and could hit whatever was under the arc), and fixedUpdate cleared the air timer
+// whenever any single wheel reported contact, so a launch that scraped one wheel, or a false contact, kept the blob
+// at full strength. Now only a car that is upright on at least three wheels counts as grounded; two wheels on a level
+// chassis (rolling off a kerb at speed, the front pair drops for a moment) pause the timer instead of advancing it.
+export const BLOB_AIR_HOLD = 0.12; // s off the ground before the blob fades (a wheel unloading over a bump must not strobe it)
+export const BLOB_LAND_SETTLE = 0.15; // s upright on >= 3 wheels before an airborne car's blob comes back (landing bounce)
+
+/**
+ * One fixed step of the contact-shadow air timer and fade.
+ * `s.airT` is 0 while grounded and counts up while not; `s.landT` counts time grounded again after a flight.
+ * A short unload (airT still within the hold) clears at once; a real flight only clears after the landing settles,
+ * so a bounce on touchdown cannot flash the blob. The fade is rate-limited so it never pops.
+ * @param {{ airT: number, landT: number, blobFade: number }} s state, updated in place
+ * @param {number} inContact wheels in contact this step
+ * @param {number} upY world y of the chassis up axis (1 level, 0 on its side, -1 on its roof)
+ * @param {number} dt step length, s
+ */
+export function blobAirStep(s, inContact, upY, dt) {
+  const upright = upY > 0.5; // within 60 deg of vertical
+  if (upright && inContact >= 3) {
+    s.landT += dt;
+    if (s.airT <= BLOB_AIR_HOLD || s.landT >= BLOB_LAND_SETTLE) s.airT = 0;
+  } else if (inContact === 2 && upY > 0.95 && s.airT <= BLOB_AIR_HOLD) {
+    // level on two wheels and not yet airborne: hold the timer. A car tipping up on two wheels is tilted past
+    // ~18 deg within a few steps and goes on to fade; after a real flight two wheels never bring the blob back.
+    s.landT = 0;
+  } else {
+    s.landT = 0;
+    s.airT += dt;
+  }
+  s.blobFade = s.airT > BLOB_AIR_HOLD ? Math.max(0, s.blobFade - 8 * dt) : Math.min(1, s.blobFade + 6 * dt);
+}
+
 export class Vehicle {
   // y: the street height there when known (lane poses carry it). The ground ray then starts just above the street,
   // so a lane under an overhang, a roof edge or a bridge deck never puts the car on top of it.
@@ -79,7 +114,7 @@ export class Vehicle {
     v.blob = makeContactShadow(tpl.size.x * 1.25, tpl.size.z * 1.12);
     v.blob.visible = false; // placed on the first render
     scene.add(v.blob);
-    v.blobFade = 1; v.airT = 0;
+    v.blobFade = 1; v.airT = 0; v.landT = 0; v.contactY = null;
     v.wheels = [];
     const pos = [[tpl.halfTrack, tpl.frontZ], [-tpl.halfTrack, tpl.frontZ], [tpl.halfTrack, tpl.rearZ], [-tpl.halfTrack, tpl.rearZ]];
     for (let i = 0; i < 4; i++) {
@@ -106,7 +141,7 @@ export class Vehicle {
     v.steer = 0; v.sideK = TUNE.sideStiff; v.speed = 0; v.slip = 0;
     v.prevP = new THREE.Vector3(); v.curP = new THREE.Vector3(); v.prevQ = new THREE.Quaternion(); v.curQ = new THREE.Quaternion();
     v.snapshot(); v.prevP.copy(v.curP); v.prevQ.copy(v.curQ);
-    v.blobY = v.curP.y;
+    v.blobY = v.curP.y; v.blobX = x; v.blobZ = z; v.blobYaw = yaw;
     return v;
   }
 
@@ -246,13 +281,16 @@ export class Vehicle {
     const lat = lv.x * rt.x + lv.z * rt.z, lon = lv.x * fw.x + lv.z * fw.z;
     this.slip = Math.abs(lon) > 2 ? Math.atan2(Math.abs(lat), Math.abs(lon)) : 0;
     this.slipSigned = Math.abs(lon) > 2 ? Math.atan2(lat, Math.abs(lon)) : 0;
-    // Contact shadow stays only while the car is genuinely on its wheels and upright. A short air timer (hysteresis)
-    // stops a wheel briefly unloading over a bump from flickering it; the fade is rate-limited so it never pops.
-    const upright = 1 - 2 * (rot.x * rot.x + rot.z * rot.z) > 0.5;
-    if (inContact > 0 && upright) this.airT = 0; else this.airT += dt;
-    this.blobFade = this.airT > 0.12
-      ? Math.max(0, this.blobFade - 8 * dt)
-      : Math.min(1, this.blobFade + 6 * dt);
+    // Contact shadow stays only while the car is genuinely on its wheels and upright (see blobAirStep: one wheel
+    // touching used to reset the timer, so a launch that scraped a wheel never faded).
+    blobAirStep(this, inContact, 1 - 2 * (rot.x * rot.x + rot.z * rot.z), dt);
+    // street height where the tyres actually touch: render() casts the blob's ray from just above this, never from
+    // the chassis, so a bouncing or tilted body can't move the origin and a deck or roof over the car is never hit
+    if (this.airT === 0) {
+      let sy = 0, n = 0;
+      for (let i = 0; i < 4; i++) if (vc.wheelIsInContact(i)) { sy += vc.wheelContactPoint(i).y; n++; }
+      if (n) this.contactY = sy / n;
+    }
   }
 
   wheelsInContact() { let n = 0; for (let i = 0; i < 4; i++) if (this.vc.wheelIsInContact(i)) n++; return n; }
@@ -285,17 +323,27 @@ export class Vehicle {
     if (this.puck) this.puck.rotation.y += 0.25;
     // night headlight beams and taillight halos are one batched draw for the whole fleet
     // (syncVehicleLights, called by the frame loop), not a mesh per car.
-    // flat contact shadow on the street under the car: world position from the interpolated chassis, y from the
-    // ground ray (frozen while airborne and fading, so it never flies up with the body), yaw only, no pitch/roll.
+    // flat contact shadow on the street under the car, yaw only, no pitch/roll. The old comment here promised the
+    // y was "frozen while airborne", but the code re-cast from chassis + 2 m every frame and always followed the
+    // chassis XZ, so the blob slid along under a flying car. Now, by the air timer from fixedUpdate:
+    //   airT === 0 (grounded, see blobAirStep): follow the chassis XZ/yaw and re-cast the street y from just above the
+    //     tyre contact height (stable whatever the body does);
+    //   0 < airT <= hold (a wheel unloading over a bump or kerb): follow XZ/yaw, keep the last street y;
+    //   airT > hold (airborne or flipped): freeze XZ, y and yaw where the car left the ground; it fades out there.
     const b = this.blob;
     if (this.group.visible && this.blobFade > 0.002) {
-      const px = this.group.position.x, pz = this.group.position.z;
-      const gy = groundY(px, pz, this.curP.y + 2, 8);
-      if (gy !== null) this.blobY = gy;
-      const q = this.group.quaternion;
-      const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
-      b.position.set(px, this.blobY + 0.03, pz);
-      b.rotation.set(0, yaw, 0);
+      if (this.airT <= BLOB_AIR_HOLD) {
+        const px = this.group.position.x, pz = this.group.position.z;
+        if (this.airT === 0) {
+          const cy = this.contactY ?? this.curP.y;
+          this.blobY = groundY(px, pz, cy + 1.5, 3) ?? this.contactY ?? this.blobY;
+        }
+        const q = this.group.quaternion;
+        this.blobX = px; this.blobZ = pz;
+        this.blobYaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
+      }
+      b.position.set(this.blobX, this.blobY + 0.03, this.blobZ);
+      b.rotation.set(0, this.blobYaw, 0);
       b.scale.set(this.tpl.size.x * 1.25 * this.blobFade, 1, this.tpl.size.z * 1.12 * this.blobFade);
       b.visible = true;
     } else b.visible = false;
