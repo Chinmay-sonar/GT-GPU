@@ -2,11 +2,17 @@
 // spatial queries (nearest lane, Right-of-Way keep-out) and building footprint lookup.
 import { cellHash, pointInPoly } from '../utils/math.js';
 import { setbackFootprints } from './setback.js';
-import { CURB, WALK_W } from './dims.js';
+import { CURB, WALK_W, LEVEL_SEP } from './dims.js';
 import { cornerKerbs, cornerFills } from './corners.js';
 
 export { CURB, WALK_W };
 export const DRIVABLE = new Set(['primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'living_street', 'primary_link', 'secondary_link', 'tertiary_link']);
+/**
+ * The streets.json edges RoadNet drives: a drivable class with public access, at street level (no tunnel, layered
+ * underpass or bridge) unless it is a street bridge kept as a drivable deck (gradeSep.js markDrivableBridges).
+ */
+export const drivableEdge = (e) =>
+  DRIVABLE.has(e.class) && e.access !== false && e.access !== 'private' && (!!e.drivableBridge || !(e.tunnel || e.layer || e.bridge));
 const LANE_W = 3.3;
 export const MAX_GRADE = 0.28;
 /** Smallest junction-curve radius traffic is given where the box allows (m): a car's steering lock is ~5 m. */
@@ -111,9 +117,11 @@ export class RoadNet {
     this.adj = new Map();
     const deg = new Map();
     this.gradeStats = { clamped: 0, dropped: 0 };
-    for (const e of streets.edges) {
-      if (!DRIVABLE.has(e.class)) continue;
-      if (e.tunnel || e.layer || e.bridge || e.access === false || e.access === 'private') continue;
+    // kept bridge decks (gradeSep.js) go last, so every other street keeps the edge id it had without them: the
+    // seeded street furniture, signs and traffic picks that walk the edge list stay where they were
+    const ordered = [...streets.edges.filter((e) => !e.drivableBridge), ...streets.edges.filter((e) => e.drivableBridge)];
+    for (const e of ordered) {
+      if (!drivableEdge(e)) continue;
       if (!e.polyline || e.polyline.length < 2) continue;
       const width = e.width_m || 8;
       const nl = Math.max(1, e.lanes || Math.round(width / LANE_W));
@@ -130,7 +138,7 @@ export class RoadNet {
       }
       // A short unnamed/service connector with no plausible drivable slope is map noise, not a road to invent.
       if (over && short && !e.name) { this.gradeStats.dropped++; continue; }
-      const edge = { id: this.edges.length, from: e.from, to: e.to, oneway: !!e.oneway, width, half: width / 2, lanes: nl, pts, name: e.name || '', cls: e.class, osm: e.osm_way, len: 0 };
+      const edge = { id: this.edges.length, from: e.from, to: e.to, oneway: !!e.oneway, width, half: width / 2, lanes: nl, pts, name: e.name || '', cls: e.class, osm: e.osm_way, len: 0, deck: !!e.drivableBridge };
       // cumulative length
       let L = 0; edge.cum = [0];
       for (let i = 1; i < pts.length; i++) { L += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z); edge.cum.push(L); }
@@ -148,7 +156,7 @@ export class RoadNet {
     for (const e of this.edges) {
       for (let i = 0; i < e.pts.length - 1; i++) {
         const a = e.pts[i], b = e.pts[i + 1];
-        const seg = { e, i, ax: a.x, az: a.z, bx: b.x, bz: b.z };
+        const seg = { e, i, ax: a.x, az: a.z, bx: b.x, bz: b.z, ay: a.y, by: b.y };
         this.grid.insertBox(Math.min(a.x, b.x) - e.half, Math.min(a.z, b.z) - e.half, Math.max(a.x, b.x) + e.half, Math.max(a.z, b.z) + e.half, seg);
       }
     }
@@ -297,11 +305,16 @@ export class RoadNet {
     return out;
   }
 
-  nearestEdge(x, z, maxD = 30) {
+  /**
+   * The street nearest (x, z) within maxD. With `y`, a street more than LEVEL_SEP above or below y there is skipped:
+   * a car on the street under a kept bridge deck (gradeSep.js) must not re-attach to the deck over its roof.
+   */
+  nearestEdge(x, z, maxD = 30, y = null) {
     const segs = this.grid.query(x, z, maxD, this._tmp);
     let best = null, bd = maxD;
     for (const s of segs) {
       const r = segDist(x, z, s.ax, s.az, s.bx, s.bz);
+      if (y !== null && Math.abs(s.ay + (s.by - s.ay) * r.t - y) > LEVEL_SEP) continue;
       if (r.d < bd) { bd = r.d; best = { e: s.e, seg: s.i, d: r.d, t: r.t, qx: r.qx, qz: r.qz }; }
     }
     if (best) {

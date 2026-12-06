@@ -2,7 +2,7 @@
 // Every sidewalk end at a degree>=3 junction is joined to the neighbouring street's sidewalk end, going round the
 // node, by curves through the points where their kerb / outer / ramp lines meet. buildStreets raises a kerbed
 // corner slab on these curves.
-import { WALK_W } from './dims.js';
+import { WALK_W, LEVEL_SEP } from './dims.js';
 import { isInner, isWideMedian } from './band.js';
 
 // The along-street span [s0, s1] that gets a sidewalk slab, or null: clipped at junction radii (the corner kerb takes
@@ -62,8 +62,11 @@ const _segs = [];
  * carriageway, i.e. min over the street segments near it of (segment-to-polygon distance - half-width). Negative
  * = that much of it lies on a carriageway. The same measure as RoadNet.rowClearance, over a whole area instead of
  * one point, so no sampling grid can miss a lane passing between its samples.
+ * `lvl` ({ e, y }: the piece's own street and height): where that street or the other one is a kept bridge deck
+ * (RoadNet edge.deck), the other street counts only within LEVEL_SEP of y there, so the deck's sidewalks are not cut
+ * where the street beneath passes under them, nor that street's sidewalks under the deck.
  */
-function polyClearance(net, poly) {
+function polyClearance(net, poly, lvl = null) {
   let cx = 0, cz = 0;
   for (const p of poly) { cx += p[0] / poly.length; cz += p[1] / poly.length; }
   let r = 0;
@@ -71,6 +74,10 @@ function polyClearance(net, poly) {
   const tris = poly.length === 4 ? [[poly[0], poly[1], poly[2]], [poly[0], poly[2], poly[3]]] : poly.length === 3 ? [poly] : [];
   let m = 1e9;
   for (const s of net.grid.query(cx, cz, r + 0.01, _segs)) {
+    if (lvl && s.e !== lvl.e && (s.e.deck || lvl.e.deck)) {
+      const dx = s.bx - s.ax, dz = s.bz - s.az, t = Math.max(0, Math.min(1, ((cx - s.ax) * dx + (cz - s.az) * dz) / (dx * dx + dz * dz || 1e-12)));
+      if (Math.abs(s.ay + (s.by - s.ay) * t - lvl.y) > LEVEL_SEP) continue;
+    }
     const a = [s.ax, s.az], b = [s.bx, s.bz];
     let d = 1e9;
     for (let i = 0; i < poly.length && d > 0; i++) {
@@ -245,14 +252,14 @@ export const offPt = (st, L) => [st.x + st.ox * L, st.z + st.oz * L];
 
 // The parts [t0, t1] of the band L0..L1 between stations a and b that lie off every carriageway: the whole piece if
 // it is clear, else halves tried recursively down to 1/16 of it (0.25 m for a 4 m piece); touching parts merged.
-function clearParts(net, a, b, L0, L1, side, depth = 4) {
+function clearParts(net, a, b, L0, L1, side, depth = 4, e = null) {
   const parts = [];
   const rec = (t0, t1, d) => {
     const A = lerpSt(a, b, t0), B = lerpSt(a, b, t1);
     const q = [offPt(A, L0), offPt(B, L0), offPt(B, L1), offPt(A, L1)];
     // folded (inner edge running backwards, e.g. a mitre on a very short segment): not built
     const ok = [orient(q[0], q[1], q[2]), orient(q[0], q[2], q[3]), orient(q[0], q[1], q[3]), orient(q[1], q[2], q[3])].every((o) => o * side > 1e-6);
-    if (ok && polyClearance(net, q) >= -ROW_TOL) {
+    if (ok && polyClearance(net, q, e && { e, y: (A.y + B.y) / 2 }) >= -ROW_TOL) {
       const last = parts[parts.length - 1];
       if (last && Math.abs(last[1] - t0) < 1e-9) last[1] = t1; else parts.push([t0, t1]);
       return;
@@ -291,14 +298,14 @@ export function sidewalkPieces(net) {
       for (let k = 0; k < st.length - 1; k++) {
         const a = st[k], b = st[k + 1];
         const full = area(a, b, inner, outer);
-        const parts = clearParts(net, a, b, inner, outer, side);
+        const parts = clearParts(net, a, b, inner, outer, side, 4, e);
         let kept = 0;
         for (const [t0, t1] of parts) {
           const A = lerpSt(a, b, t0), B = lerpSt(a, b, t1);
           // no sidewalk in a dual carriageway's median: the two halves are one corridor, sidewalks outside only
           if (isInner(net, e, side, net.project(e, (A.x + B.x) / 2, (A.z + B.z) / 2).s)) { if (run) run.joinable = false; stats.cutM2 += area(A, B, inner, outer); stats.medianM2 = (stats.medianM2 || 0) + area(A, B, inner, outer); continue; }
           A.atSpan = k === 0 && t0 === 0 ? 'start' : null; B.atSpan = k === st.length - 2 && t1 === 1 ? 'end' : null;
-          const ramp = clearParts(net, A, B, outer, outer + 1.2, side, 3);
+          const ramp = clearParts(net, A, B, outer, outer + 1.2, side, 3, e);
           const piece = { a: A, b: B, ramp };
           if (run && t0 === 0 && run.joinable) run.list.push(piece);
           else { run = { list: [piece] }; runs.push(run); }

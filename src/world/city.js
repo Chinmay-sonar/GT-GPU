@@ -5,7 +5,8 @@
 // refuses to drive bridge/layer/tunnel and motorway edges, yet the ribbon still showed and blocked space under decks.
 // Only decks (well over the terrain) and corridor triangles spanning a street in the air go; ramps are flattened to
 // grade and the streets under the viaducts stay. Then the terrain is sunk under the remaining road so its coarse faces
-// never poke through the asphalt.
+// never poke through the asphalt. The exception is a plain street bridge over another street (Harrison over Beale):
+// gradeSep.js keeps it as a drivable deck in RoadNet and bridgeDeck.js builds it a new deck where its ribbon was.
 import * as THREE from 'three';
 import { loadGLTF, loadJSON, loadTex } from '../core/assets.js';
 import { addTrimesh, G } from '../core/physics.js';
@@ -13,7 +14,9 @@ import { toonMat } from '../core/toon.js';
 import { PAL } from '../core/config.js';
 import { buildFacades } from './facades.js';
 import { footprintsFrom } from './setback.js';
-import { DRIVABLE } from './roadnet.js';
+import { DRIVABLE, drivableEdge } from './roadnet.js';
+import { markDrivableBridges } from './gradeSep.js';
+import { buildBridgeDecks, deckHalf } from './bridgeDeck.js';
 import { cellHash, hash01 } from '../utils/math.js';
 
 function worldArrays(mesh) {
@@ -85,12 +88,12 @@ const elevatedRoadGrid = (streets) => segmentGrid(streets, isElevatedStreetEdge,
 // Carriageway segments of the streets cars drive (RoadNet's DRIVABLE, minus elevated edges), 1 m past the kerb.
 const surfaceStreetGrid = (streets) => segmentGrid(streets, (e) => DRIVABLE.has(e.class) && !isElevatedStreetEdge(e), (e) => (e.width_m || 12) * 0.5 + 1);
 
-// Exactly the edges RoadNet keeps for driving (it skips tunnels, layered underpasses, bridges and private access).
-// Terrain over one of these is a reachable poke-through; terrain over a tunnel/overpass ribbon is the hill that is
-// supposed to be above it.
-const playableStreetPredicate = (e) =>
-  DRIVABLE.has(e.class) && !e.tunnel && !e.layer && !e.bridge && e.access !== false && e.access !== 'private';
-const playableStreetGrid = (streets) => segmentGrid(streets, playableStreetPredicate, (e) => (e.width_m || 8) * 0.5 + 1);
+// Exactly the edges RoadNet keeps for driving (it skips tunnels, layered underpasses, bridges and private access,
+// but keeps the street bridges gradeSep.js marks as drivable decks). Terrain over one of these is a reachable
+// poke-through; terrain over a tunnel/overpass ribbon is the hill that is supposed to be above it. A kept deck counts
+// across its whole top (sidewalks and run-on included), so no terrain shows through it anywhere.
+const playableStreetPredicate = drivableEdge;
+const playableStreetGrid = (streets) => segmentGrid(streets, playableStreetPredicate, (e) => (e.drivableBridge ? deckHalf(e) + 0.5 : (e.width_m || 8) * 0.5 + 1));
 
 // The y of the surface street directly under a point at height y: of the drivable streets whose carriageway covers
 // (x, z), the highest at or below y (+5 cm), or null. Streets at other levels overlap near the freeway ramps (Essex:
@@ -442,7 +445,8 @@ function lumDetailHook(texName, size, keep = 0.25, gain = 0.5, extra = '') {
 }
 
 export async function buildCity(scene) {
-  // streets.json is loaded here only to mask elevated roads out of the GLB; RoadNet still builds from the later load in boot/game.js.
+  // streets.json is loaded here to mask elevated roads out of the GLB and to mark the kept street bridges; RoadNet
+  // builds from boot/game.js's load, which is the same cached object (core/assets.js loadJSON).
   const [gltf, buildings, streets] = await Promise.all([
     loadGLTF('sf-city/sf-city.glb'), loadJSON('sf-city/buildings.json'), loadJSON('sf-city/streets.json'),
   ]);
@@ -451,9 +455,15 @@ export async function buildCity(scene) {
   const meshes = {};
   root.traverse((o) => { if (o.isMesh) meshes[o.material.name] = o; });
   // Drop freeway / overpass tris before colliders are built so draw and physics match (Bay landmark bridge is separate).
+  // Street bridges kept as drivable decks (gradeSep.js): marked once on the shared streets.json object (loadJSON
+  // caches it), so RoadNet, props and the district index built from boot's copy see the same edges.
+  const grade = markDrivableBridges(streets);
   const ts = terrainSampler(meshes.terrain);
   const elev = stripElevatedRoadGeometry(meshes.roads, streets, ts);
   console.info(`[city] elevated roads stripped: ${elev.dropped} deck tris and ${elev.overStreet} spanning a street removed, ${elev.atGrade} corridor tris kept at grade (${elev.flattened} vertices flattened onto the street or ground), ${elev.kept} kept (${elev.nSeg} corridor segs), seams ${elev.seamCount} (max ${elev.seamMax} m)`);
+  // ...and their new decks, on what the strip left (the city mesh's own bridge ribbon went with the freeway decks)
+  const decks = buildBridgeDecks(grade.found, meshes.roads, ts, streets);
+  console.info(`[city] street bridges kept as drivable decks: ${grade.bridges} over ${grade.crossings} streets (${grade.examples.join('; ') || 'none'}); ${decks.stats.deckTris} deck tris, ${decks.stats.piers} piers (${decks.stats.piersSkipped} skipped over streets or ground), ${decks.stats.abutments} abutments, run-on eased ${decks.stats.runOnEase.toFixed(3)} m onto the ribbon`);
   // then sink the terrain under what's left of the road, before either becomes a collider
   const conf = conformTerrainToRoads(meshes.terrain, meshes.roads, ts, streets);
   console.info(`[city] terrain under roads: ${conf.corners} corners lowered (p50 ${conf.p50} max ${conf.max} m; worst poke-through ${conf.worst} m) in ${conf.passes} passes, ${conf.left} of ${conf.samples} road samples still under terrain, capped ${conf.capped} (top: ${conf.cappedAt.map((c) => `${c.x},${c.z} +${c.excess} m`).join('; ') || 'none'}), verifyLeft ${conf.verifyLeft} (surface ${conf.surfaceLeft}, off-network ${conf.offNetworkLeft}; surface worst ${conf.surfaceWorst} m at ${conf.surfaceAt ? `${conf.surfaceAt.x},${conf.surfaceAt.z}` : 'none'}), covered ${conf.covered}, ${conf.ms} ms`);
@@ -463,6 +473,14 @@ export async function buildCity(scene) {
   const out = { meshes, bounds: null, ground: { all: [], roads: [], terrain: [] } };
   out.terrainStats = conf; // conformance report, read by the self-test (game.city.terrainStats)
   out.roadStats = elev; // elevated-road strip + seam audit, read by the self-test (game.city.roadStats)
+  out.bridgeStats = { ...decks.stats, examples: grade.examples }; // kept street bridges (gradeSep.js, bridgeDeck.js)
+  if (decks.geometry) { // parapets, fascia, abutments and piers: drawn, and solid so a car stays on the deck
+    const deck = new THREE.Mesh(decks.geometry, toonMat({ color: PAL.curb, side: THREE.DoubleSide }, { key: 'bridgeDeck' }));
+    deck.name = 'bridgeDecks';
+    deck.castShadow = deck.receiveShadow = true;
+    scene.add(deck);
+    addTrimesh(decks.positions, decks.indices, G.STATIC, 0.9);
+  }
 
   for (const [name, m] of Object.entries(meshes)) {
     if (name === 'water' || name.startsWith('walls_') || name.startsWith('roofs_')) continue;
