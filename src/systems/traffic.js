@@ -423,7 +423,7 @@ export class Traffic {
     const off = ai.sync(p, speed, dt);
     // lost (knocked well off its street): re-attach to the nearest street, in the direction it faces
     if (off > 12) {
-      const n = ai.net.nearestEdge(p.x, p.z, 30);
+      const n = ai.net.nearestEdge(p.x, p.z, 30, p.y); // its own level: not a deck overhead (gradeSep.js)
       if (n) {
         const fwd = Math.sin(v.heading()) * n.dx + Math.cos(v.heading()) * n.dz >= 0 ? 1 : -1;
         // facing against a one-way: it has to be recycled, never drive the wrong way down it
