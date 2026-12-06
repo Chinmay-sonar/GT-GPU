@@ -35,9 +35,26 @@ canvas { display: block; }
 #nav .hd { font-family: 'Bebas Neue', Impact, sans-serif; font-size: 18px; letter-spacing: 1px; color: #2A2638; background: rgba(255,244,224,.9); border-radius: 3px; padding: 1px 6px 0; text-shadow: none; min-width: 16px; text-align: center; }
 #nav .nm:empty { display: none; }
 #nav .trip { font-size: 14px; opacity: .72; margin-top: 3px; letter-spacing: .3px; }
-#drift { position: absolute; right: 26px; bottom: 104px; font-family: 'Bebas Neue', Impact, sans-serif; font-size: 26px; letter-spacing: 2px; color: #F2C14E; text-shadow: 0 3px 0 #2A2638; opacity: 0; transition: opacity .25s; text-align: right; }
-#drift b { font-weight: 400; font-size: 40px; color: #FFF4E0; margin: 0 4px; }
-#drift small { font-size: 18px; }
+/* Stunt readouts (drift, hangtime): one ink pill each, stacked in fixed slots above the radio card so a drifting
+   jump shows both and neither moves when the other comes and goes. The ink backdrop is what makes them read over
+   a white sky and a dark street alike (bare gold text was ~2:1 on a bright sky). Live numbers are cream; a finished
+   result turns to the stunt's accent and holds for a moment. Gold = drift, cyan = air. */
+#stunts { position: absolute; right: 26px; bottom: 168px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.stunt { --acc: #F2C14E; display: flex; align-items: baseline; gap: 6px; padding: 2px 12px 0 14px; border-right: 4px solid var(--acc); border-radius: 4px; background: rgba(22,20,36,.82); box-shadow: 0 2px 12px rgba(0,0,0,.28); font-family: 'Bebas Neue', Impact, sans-serif; letter-spacing: 2px; line-height: 1; transform-origin: 100% 50%; transition: opacity .2s, visibility 0s; }
+#hud .stunt.off { transition: opacity .45s, visibility 0s linear .45s; }
+.stunt.hang { --acc: #3EE6FF; }
+.stunt .lbl { font-size: 20px; letter-spacing: 3px; color: var(--acc); }
+.stunt b { display: inline-block; min-width: 1.6em; font-weight: 400; font-size: 46px; color: #FFF4E0; text-align: right; text-shadow: 0 2px 0 rgba(20,18,32,.9); transform-origin: 100% 70%; }
+.stunt small { font-size: 18px; color: rgba(255,244,224,.72); }
+.stunt i { display: none; align-self: center; margin-left: 4px; padding: 2px 6px 0; border-radius: 3px; background: var(--acc); color: #2A2638; font-style: normal; font-size: 16px; letter-spacing: 2px; }
+.stunt.settle b { color: var(--acc); }
+.stunt.best i { display: inline-block; }
+.stunt.grow { animation: stuntIn .22s cubic-bezier(.2,.9,.3,1.2); }
+.stunt b.pop { animation: stuntPop .32s ease-out; }
+@keyframes stuntIn { from { transform: scale(.86); } }
+@keyframes stuntPop { 35% { transform: scale(1.14); } }
+/* reduced motion: steady readouts only, no grow-in or milestone pop */
+#hud.calm .stunt, #hud.calm .stunt b { animation: none !important; }
 #prompt { position: absolute; left: 50%; bottom: 13%; transform: translateX(-50%); font-size: 21px; background: rgba(42,38,56,.72); padding: 6px 16px; border-radius: 3px; transition: opacity .25s; opacity: 0; white-space: nowrap; }
 #prompt b { color: #2A2638; background: #FFF4E0; border-radius: 3px; padding: 0 7px; margin-right: 6px; font-family: 'Bebas Neue', sans-serif; font-weight: 400; }
 #toast { position: absolute; left: 50%; top: 18%; transform: translateX(-50%); font-family: 'Bebas Neue', Impact, sans-serif; font-size: 44px; letter-spacing: 2px; color: #FFF4E0; text-shadow: 0 3px 0 #2A2638, 0 0 18px rgba(155,107,255,.6); transition: opacity .4s, transform .4s; opacity: 0; white-space: nowrap; }

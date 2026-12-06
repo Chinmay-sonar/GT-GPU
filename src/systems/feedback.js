@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { phys } from '../core/physics.js';
 import { Guide } from './guide.js';
 import { Chatter } from './chatter.js';
+import { Stunts } from './stunts.js';
 
 // '0.4 mi' (or feet under a tenth of a mile)
 const dist = (m) => (m < 161 ? `${Math.round(m * 3.28084)} ft` : `${(m / 1609.34).toFixed(1)} mi`);
@@ -53,6 +54,9 @@ export function wireFeedback(game) {
   // A run-over also kicks up tarmac dust where the body went under (the scrape itself dusts in Peds.render).
   game.pedHits = 0;
   game.guide = new Guide(game);
+  // drift + hangtime readouts; only the car the player drives counts (bikes and scooters are rides, not cars)
+  game.stunts = new Stunts();
+  let chimed = 0;
   const onPedHit = (v, ped, sp, kind) => {
     game.pedHits++;
     const lv = v.body.linvel();
@@ -84,6 +88,7 @@ export function wireFeedback(game) {
         }
       });
       const car = game.player.car;
+      game.stunts.step(phys.step, car);
       if (car) {
         const v = car.body.linvel();
         const sp = Math.hypot(v.x, v.z);
@@ -142,7 +147,13 @@ export function wireFeedback(game) {
       const G = game.guide;
       G.update(dt);
       hud.nav(G.heading, G.street, tripLine(G));
-      hud.drift(G.drift.on ? G.drift.ft : null);
+      const S = game.stunts;
+      S.frame(dt, G.drift.on ? G.drift.ft : null);
+      hud.stuntReadout('hang', S.hang.view());
+      hud.stuntReadout('drift', S.drift.view());
+      // a quiet confirmation chime when a result beats the session best (not on every landing)
+      const records = S.hang.records + S.drift.records;
+      if (records > chimed) { chimed = records; audio.play('chime', 0.35, 1.3); }
       // minimap
       const icons = [];
       icons.route = G.path;
