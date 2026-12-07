@@ -54,9 +54,9 @@ is today; the target structure is in [REFACTOR_PLAN.md](REFACTOR_PLAN.md).
 | `ui/`       | HUD, minimap, pause menu                                               | `systems` read-only         |
 | `utils/`    | math, heap, event bus                                                  | nothing                     |
 
-`world/` is supposed to be content-only. One builder still reaches into runtime state:
-`world/cablecar.js` drives a tram; splitting its runtime into `systems/tram.js` is tracked in
-the refactor plan. Test keys now live in `harness/`.
+`world/` is content-only. The cable-car mesh builder is `world/cablecar.js`; its kinematic body,
+path following, traffic/pedestrian stops, and other runtime behavior live in `systems/tram.js`.
+Test keys and contact probes live in `harness/`.
 
 ## Key abstractions
 
